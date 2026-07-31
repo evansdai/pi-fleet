@@ -52,8 +52,10 @@ and atomic-replacement cases).
 - Optional: **herdr** or **tmux** for the side-pane launcher; otherwise `/fleet`
   prints a guidance message.
 
-No npm runtime dependencies. `@earendil-works/pi-coding-agent` is a dev
-dependency for typechecking the extension entry only.
+No npm runtime dependencies, so `pi install` needs no network. To typecheck
+the extension entry in a dev checkout, install the tooling manually:
+`npm i -D typescript @types/node @earendil-works/pi-coding-agent` then
+`npx tsc -p tsconfig.json`. The `npm test` script needs only node + bash.
 
 ## Install
 
@@ -78,8 +80,8 @@ subdirectory selection is not documented and not relied upon).
 ## Verify
 
 ```bash
-npm test          # contract conformance + roster version migration
-npm run typecheck # tsc on the extension entry (requires dev deps installed)
+npm test                      # contract conformance + roster version migration
+npx tsc -p tsconfig.json      # optional: typecheck extension entry (dev tooling installed)
 ```
 
 ## Rollback / removal
