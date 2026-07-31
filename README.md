@@ -58,8 +58,10 @@ and atomic-replacement cases).
 No npm runtime dependencies, so `pi install` needs no network. To typecheck the
 extension entry in a dev checkout, install pinned tooling manually, then typecheck:
 
-  npm i -D typescript@5.6.0 @types/node@22.0.0 @earendil-works/pi-coding-agent@0.83.0
+  npm i -D typescript@5 @types/node@22 @earendil-works/pi-coding-agent@^0.83.0
   npx tsc -p tsconfig.json
+
+# Verified 2026-07-31 on Pi 0.83.0 (typescript 5.x): "No errors found".
 
 `npm test` needs only node + bash. The published `package.json` ships zero
 dependencies intentionally: declaring devDependencies would make Pi's
