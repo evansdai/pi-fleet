@@ -28,15 +28,20 @@ interface FleetCtx {
 }
 
 /**
- * Open the `pi-fleet` roster in a side pane. Terminal-agnostic: prefers a
- * herdr split, falls back to tmux, then to a guidance notify.
+ * Open the `pi-fleet` roster in a side pane. Launcher selection is configurable
+ * via `PI_FLEET_LAUNCHER` (auto | herdr | tmux | notify); `auto` probes `HERDR_ENV`
+ * then `TMUX`, then falls back to a guidance notify. Personal defaults belong in
+ * pi-config via this env var; the package ships only the generic auto-detect.
  */
 async function openFleetPane(ctx: FleetCtx): Promise<void> {
   if (ctx.mode !== "tui") {
     ctx.ui?.notify?.("/fleet is available in interactive mode", "warning");
     return;
   }
-  if (process.env.HERDR_ENV) {
+  const launcher = (process.env.PI_FLEET_LAUNCHER ?? "auto").toLowerCase();
+  const useHerdr = launcher === "herdr" || (launcher === "auto" && !!process.env.HERDR_ENV);
+  const useTmux = launcher === "tmux" || (launcher === "auto" && !!process.env.TMUX);
+  if (useHerdr) {
     const split = spawnSync("herdr", ["pane", "split", "--current", "--direction", "right", "--no-focus"], {
       encoding: "utf8",
     });
@@ -64,16 +69,19 @@ async function openFleetPane(ctx: FleetCtx): Promise<void> {
     }
     spawn("herdr", ["pane", "run", paneId, PI_FLEET], { stdio: "ignore", detached: true }).unref();
     ctx.ui?.notify?.("Opened fleet roster in a side pane.", "info");
-  } else if (process.env.TMUX) {
+  } else if (useTmux) {
     spawn("tmux", ["split-window", "-h", PI_FLEET], { stdio: "ignore", detached: true }).unref();
     ctx.ui?.notify?.("Opened fleet roster in a tmux side pane.", "info");
   } else {
-    ctx.ui?.notify?.("Run `pi-fleet` in a new terminal pane to browse fleet transcripts.", "info");
+    ctx.ui?.notify?.(`Open a terminal pane and run: ${PI_FLEET}`, "info");
   }
 }
 
+
 export default async function (pi: ExtensionAPI): Promise<void> {
-  pi.registerCommand?.("fleet", {
+  // Non-optional: fail loudly on a host whose Pi lacks registerCommand instead
+  // of silently registering nothing.
+  pi.registerCommand("fleet", {
     description: "Browse fleet subagent transcripts in a side pane (pi-fleet).",
     handler: async (_args: string, ctx: FleetCtx) => openFleetPane(ctx),
   });

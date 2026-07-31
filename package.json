@@ -5,7 +5,7 @@
   "type": "module",
   "main": "./index.ts",
   "scripts": {
-    "test": "node --test test/fleet-record-v1.test.mjs && bash test/record-versions.sh"
+    "test": "node --test test/fleet-record-v1.test.mjs test/extension-register.test.mjs && bash test/record-versions.sh"
   },
   "pi": {
     "extensions": ["./index.ts"]

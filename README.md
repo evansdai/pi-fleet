@@ -50,12 +50,21 @@ and atomic-replacement cases).
 - **fzf** and **less** for the interactive roster.
 - **node** (for the renderer and contract validator).
 - Optional: **herdr** or **tmux** for the side-pane launcher; otherwise `/fleet`
-  prints a guidance message.
+  prints the resolved roster script path. Launcher selection is configurable via
+  the `PI_FLEET_LAUNCHER` env var (`auto` (default: probe `HERDR_ENV` then `TMUX`)
+  | `herdr` | `tmux` | `notify`); set it in pi-config to keep personal launcher
+  policy out of this package.
 
-No npm runtime dependencies, so `pi install` needs no network. To typecheck
-the extension entry in a dev checkout, install the tooling manually:
-`npm i -D typescript @types/node @earendil-works/pi-coding-agent` then
-`npx tsc -p tsconfig.json`. The `npm test` script needs only node + bash.
+No npm runtime dependencies, so `pi install` needs no network. To typecheck the
+extension entry in a dev checkout, install pinned tooling manually, then typecheck:
+
+  npm i -D typescript@5.6.0 @types/node@22.0.0 @earendil-works/pi-coding-agent@0.83.0
+  npx tsc -p tsconfig.json
+
+`npm test` needs only node + bash. The published `package.json` ships zero
+dependencies intentionally: declaring devDependencies would make Pi's
+`npm install --omit=dev` fetch dev-dep metadata and fail offline installs;
+runtime needs none (jiti strips the type-only import; node builtins suffice).
 
 ## Install
 
@@ -86,12 +95,16 @@ npx tsc -p tsconfig.json      # optional: typecheck extension entry (dev tooling
 
 ## Rollback / removal
 
-`pi remove @evansdai/pi-fleet` deletes the package and its managed checkout.
-Because this package owns only the consumer and writes nothing outside the
-runs directory it reads, removal leaves all producers (pi-subagents, Trellis)
-fully functional; only the `/fleet` command and roster CLI go away. To revert
-a promoted pin, restore the previous exact commit in settings and re-run
-`pi list` + a startup smoke.
+Remove the exact configured source (a Git pin is not matched by its package
+name):
+
+  pi remove git:github.com/evansdai/pi-fleet@<40-char-commit-sha>
+
+That deletes the package and its managed checkout. Because this package owns
+only the consumer and writes nothing outside the runs directory it reads,
+removal leaves all producers (pi-subagents, Trellis) fully functional; only the
+`/fleet` command and roster CLI go away. To revert a promoted pin, restore the
+previous exact commit in settings and re-run `pi list` + a startup smoke.
 
 ## Provenance, license, support
 
