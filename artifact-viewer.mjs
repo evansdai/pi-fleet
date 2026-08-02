@@ -56,14 +56,15 @@ export class ArtifactViewer {
     // Decoded segment cache: decoded text at exactly `pos`, un-consumed.
     this.seg = null; // { lineIndex, byteOffsetInLine, rest }
     // Persistent decoder: a multibyte char split across segment reads must
-    // not be cut — write() buffers trailing bytes until the next segment
-    // (check: artifact decoding not UTF-8 boundary-safe).
+    // not be cut — write() buffers trailing bytes until the next segment.
     this.decoder = new StringDecoder("utf8");
+    this.decodeOffset = 0; // next unread byte; may lead pos while decoder buffers a split code point
   }
 
   async open() {
     if (this.disposed) throw new Error("artifact viewer disposed");
     this.decoder = new StringDecoder("utf8");
+    this.decodeOffset = 0;
     try {
       const s = await stat(this.path);
       this.size = s.size;
@@ -165,12 +166,14 @@ export class ArtifactViewer {
     if (this.pos.lineIndex >= this.lineStarts.length && this.indexedThrough >= this.size) return; // EOF
     const lineStart = this.lineStarts[this.pos.lineIndex] ?? this.size;
     const lineEnd = this.nextLineBoundary(this.pos.lineIndex);
-    const readLen = Math.min(this.segmentBytes, lineEnd - (lineStart + this.pos.byteOffsetInLine));
+    const position = Math.max(lineStart + this.pos.byteOffsetInLine, this.decodeOffset);
+    const readLen = Math.min(this.segmentBytes, lineEnd - position);
     if (readLen <= 0) return;
     const buf = Buffer.allocUnsafe(readLen);
-    const { bytesRead } = await this.fd.read(buf, 0, readLen, lineStart + this.pos.byteOffsetInLine);
+    const { bytesRead } = await this.fd.read(buf, 0, readLen, position);
     if (bytesRead === 0) return;
     this.bytesRead += bytesRead;
+    this.decodeOffset = position + bytesRead;
     const text = this.decoder.write(buf.subarray(0, bytesRead)).replace(/\u0000/g, "").replace(/\r/g, "");
     this.seg = { lineIndex: this.pos.lineIndex, byteOffsetInLine: this.pos.byteOffsetInLine, rest: text };
   }
@@ -241,6 +244,7 @@ export class ArtifactViewer {
     this.pos = { lineIndex, byteOffsetInLine: byteOffsetInLine ?? 0 };
     this.seg = null;
     this.decoder = new StringDecoder("utf8");
+    this.decodeOffset = (this.lineStarts[lineIndex] ?? this.size) + this.pos.byteOffsetInLine;
     return true;
   }
 
@@ -251,6 +255,8 @@ export class ArtifactViewer {
     if (lineIndex < 0 || lineIndex >= this.lineStarts.length) return false;
     this.pos = { lineIndex, byteOffsetInLine: 0 };
     this.seg = null;
+    this.decoder = new StringDecoder("utf8");
+    this.decodeOffset = this.lineStarts[lineIndex] ?? this.size;
     return true;
   }
 

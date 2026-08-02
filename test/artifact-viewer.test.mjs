@@ -95,9 +95,14 @@ try {
     if (page.atEnd) break;
   }
   const mbText = mbRows.join("\n");
-  assert.ok((mbText.match(/\u2603/g) ?? []).length >= 2, "multibyte chars survive segment boundaries");
+  assert.equal((mbText.match(/\u2603/g) ?? []).length, 2, "multibyte chars survive segment boundaries exactly once");
+  assert.ok(!mbText.includes("\ufffd"), "split multibyte chars do not produce replacement characters");
   assert.ok(mbText.includes("snowman tail"), "content after the split point reachable");
   assert.ok(mbAtEnd, "multibyte file fully paged");
+  assert.ok(await v4mb.seekLine(0), "line seek resets decoder state");
+  const mbAgain = (await v4mb.rowsFrom(100, 80)).rows.join("\n");
+  assert.equal((mbAgain.match(/\u2603/g) ?? []).length, 2, "multibyte chars survive after seek");
+  assert.ok(!mbAgain.includes("\ufffd"), "seek does not leave stale decoder bytes");
   v4mb.dispose();
 
   // --- giant artifact: first page bounded by the viewport -------------------

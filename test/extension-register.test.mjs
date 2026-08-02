@@ -17,14 +17,16 @@ const jiti = await createPiJiti();
 const mod = await jiti.import(extPath);
 assert.equal(typeof mod.default, "function", "index.ts must default-export the extension setup function");
 
-const recorded = [];
+const commands = [];
+const shortcuts = [];
 const stubPi = {
-  registerCommand: (name, def) => {
-    recorded.push({ name, hasHandler: typeof def?.handler === "function" });
-  },
+  registerCommand: (name, def) => commands.push({ name, hasHandler: typeof def?.handler === "function" }),
+  registerShortcut: (key, def) => shortcuts.push({ key, hasHandler: typeof def?.handler === "function" }),
 };
 await mod.default(stubPi);
 
-assert.deepEqual(recorded, [{ name: "fleet", hasHandler: true }],
+assert.deepEqual(commands, [{ name: "fleet", hasHandler: true }],
   "index.ts must register exactly one 'fleet' command with a handler");
-console.log("PASS: index.ts registers exactly one /fleet command with a handler (loaded via pi jiti)");
+assert.deepEqual(shortcuts, [{ key: "ctrl+s", hasHandler: true }],
+  "pi-fleet must own the ctrl+s shortcut");
+console.log("PASS: index.ts registers /fleet and ctrl+s handlers (loaded via pi jiti)");

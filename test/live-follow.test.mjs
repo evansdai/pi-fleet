@@ -143,8 +143,16 @@ try {
       await waitFor(() => (browser.indexNotice ?? "").includes("replaced or moved")),
       "reset reason stays visible (not cleared by the rebuild)",
     );
+    assert.ok(await waitFor(() => browser.units[0]?.entry?.message?.content?.[0]?.text === "replacement content"), "replacement with new ids rebuilds the detail units");
     const rendered6 = browser.render(120).join("\n");
     assert.ok(rendered6.includes("replaced or moved"), "rebuild notice rendered");
+
+    // Same ids are legal in a replacement file; reset must still discard stale
+    // unit objects rather than treating the path as an unchanged prefix.
+    writeFileSync(replacedFile, msg("r1", null, "user", "same id, fresh content"));
+    renameSync(replacedFile, join(dir, "session2.jsonl"));
+    browser._onSessionEvent();
+    assert.ok(await waitFor(() => browser.units[0]?.entry?.message?.content?.[0]?.text === "same id, fresh content"), "same-id replacement rebuilds units");
 
     // --- session scoping (R3): a run from another session is not listed -----
     writeFileSync(join(sourceDir, "run-b.json"), JSON.stringify(record({ id: "run-b", parentSessionId: "sess-B", prompt: "other session run", sessionFile: join(dir, "other.jsonl") })));

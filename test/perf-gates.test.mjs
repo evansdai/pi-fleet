@@ -137,12 +137,13 @@ initTheme("dark");
     // which adds a few ms. 25 ms is the oracle's worker-offload escalation
     // threshold — still catches O(transcript) work (hundreds of ms) by an
     // order of magnitude; the < 50 ms single-block gate is the stall detector.
+    console.log(`PERF: warm-viewport keystroke p95 ${p95.toFixed(2)} ms`);
     assert.ok(p95 <= 25, `warm-viewport keystroke p95 ${p95.toFixed(2)} ms <= 25 ms (tripwire; design budget 16 ms quiet-machine)`);
 
     // Live append p95: refresh (delta read+parse) + unit rebuild + viewport render.
     const appendTimes = [];
     const unitCountBefore = browser.units.length;
-    const unitsBefore = browser.units;
+    let prefixBefore;
     for (let i = 0; i < 11; i++) {
       // Sample 0 is a cold warmup (LRU fill); only samples 1..10 are timed.
       if (i === 0) {
@@ -152,6 +153,7 @@ initTheme("dark");
         await browser.index.refresh();
         browser._commitIndex();
         browser.render(140);
+        prefixBefore = browser.units.slice(0, 20);
         continue;
       }
       const nextId = 10_000 + i;
@@ -177,12 +179,14 @@ initTheme("dark");
     // Tripwire (not a benchmark): p95-of-10 is the max sample and catches
     // host-load/GC noise; the structural invariants below are the real gates.
     // O(transcript) append work would land here at hundreds of ms.
+    console.log(`PERF: live append p95 ${appendP95.toFixed(2)} ms`);
     assert.ok(appendP95 <= 50, `live append p95 ${appendP95.toFixed(2)} ms <= 50 ms (tripwire; design budget 25 ms quiet-machine)`);
     assert.ok(browser.units.length > unitCountBefore, "append grew the unit list");
     // Structural: an append must not rebuild immutable historical units.
-    const prefixBefore = unitsBefore.slice(0, 20).map((u) => u.id);
-    const prefixAfter = browser.units.slice(0, 20).map((u) => u.id);
-    assert.deepEqual(prefixAfter, prefixBefore, "historical unit list prefix unchanged by append (no O(transcript) rebuild)");
+    const prefixAfter = browser.units.slice(0, 20);
+    assert.deepEqual(prefixAfter.map((u) => u.id), prefixBefore.map((u) => u.id), "historical unit list prefix unchanged by append");
+    const stableCount = prefixBefore.length - (prefixBefore.at(-1)?.kind === "toolRound" && prefixBefore.at(-1)?.results.length === 0 ? 1 : 0);
+    assert.ok(prefixAfter.slice(0, stableCount).every((unit, i) => unit === prefixBefore[i]), "append preserves immutable historical unit object identity (no O(transcript) rebuild)");
     browser.dispose();
   }
 

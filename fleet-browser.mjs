@@ -392,7 +392,10 @@ export class FleetBrowser {
     const prevIds = this._committedPathIds ?? [];
     const prefixMatches =
       ids.length >= prevIds.length && prevIds.every((id, i) => ids[i] === id);
-    if (prevIds.length === 0 || !prefixMatches || ids.length === prevIds.length) {
+    if (prevIds.length > 0 && prefixMatches && ids.length === prevIds.length) {
+      // Duplicate watcher/stat refresh: the append-only projection is unchanged.
+      // Reset paths clear _committedPathIds before arriving here.
+    } else if (prevIds.length === 0 || !prefixMatches) {
       // First open, branch repoint, or reset: full rebuild. (Rare: appends
       // only extend the leaf; a repoint is a fresh projection.)
       this._committedPathIds = ids.slice();
@@ -495,6 +498,7 @@ export class FleetBrowser {
         // visible — index.open() performs its own silent reset, so the error
         // must be captured here first (check: reset diagnostics lost).
         this.indexNotice = result.error?.message ?? "session file changed — rebuilt from scratch";
+        this._committedPathIds = [];
         await this.index.open();
         if (this.disposed || gen !== this.gen) return;
         this.detailPhase = "open";
