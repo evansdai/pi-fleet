@@ -19,9 +19,9 @@
 
 import { matchesKey } from "@earendil-works/pi-tui";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { watch } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, watch } from "node:fs";
 import { dirname, join } from "node:path";
-import { existsSync } from "node:fs";
 import { createSessionIndex } from "./session-index.mjs";
 import { buildDisplayUnits, fullOutputPathOf } from "./display-units.mjs";
 import { UnitRenderer } from "./unit-renderer.mjs";
@@ -34,6 +34,28 @@ export const TRAILING_DEBOUNCE_MS = 120;
 export const MAX_REFRESH_RATE_MS = 250;
 export const TERMINAL_SETTLE_MS = 500;
 export const PROMPT_LABEL_CAP = 120; // roster label cap, not transcript truncation
+
+export const SGR_MOUSE_ENABLE = "\x1b[?1002h\x1b[?1006h"; // button-event + SGR coordinates
+export const SGR_MOUSE_DISABLE = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
+export const MOUSE_WHEEL_LINES = 3; // transcript lines per wheel notch (matches powerline)
+
+/**
+ * Parse only complete SGR mouse packets. A chunk that is not entirely
+ * contiguous SGR packets (e.g. a partial packet or mixed keyboard input)
+ * returns null and is left to the keyboard paths. Wheel press packets (`M`)
+ * carry the scroll; release packets (`m`) and other buttons are consumed but
+ * do nothing (clicks are out of scope).
+ */
+export function parseSgrMousePackets(data) {
+  const packets = [];
+  let offset = 0;
+  for (const match of data.matchAll(/\x1b\[<(\d+);(\d+);(\d+)[Mm]/g)) {
+    if (match.index !== offset) return null;
+    offset = match.index + match[0].length;
+    packets.push({ code: Number(match[1]), col: Number(match[2]), row: Number(match[3]), final: match[0].at(-1) });
+  }
+  return packets.length > 0 && offset === data.length ? packets : null;
+}
 
 const nextTick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -48,13 +70,15 @@ export function relativeAge(ts) {
 }
 
 export class FleetBrowser {
-  constructor({ tui, theme, done, sessionId, runsDir, cwd, getToolDefinition }) {
+  constructor({ tui, theme, done, sessionId, runsDir, cwd, getToolDefinition, editorCommand }) {
     this.tui = tui;
     this.theme = theme;
     this.done = done;
     this.sessionId = sessionId;
     this.runsDir = runsDir;
     this.cwd = cwd ?? process.cwd();
+    this.editorCommand = editorCommand ?? null;
+    this.editingArtifact = false;
     this.closed = false;
     this.disposed = false;
     this.themeRevision = 0;
@@ -100,6 +124,7 @@ export class FleetBrowser {
     this.renderer = new UnitRenderer({ tui, theme, cwd: this.cwd, getToolDefinition });
 
     void this.init();
+    this._enableMouseReporting();
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -123,6 +148,7 @@ export class FleetBrowser {
     if (this.disposed) return;
     this.disposed = true;
     this.closed = true;
+    this._disableMouseReporting();
     this.abort.abort();
     this.gen += 1;
     this._clearTimer(this.refreshTimer);
@@ -157,6 +183,8 @@ export class FleetBrowser {
   handleInput(data) {
     if (this.closed || this.disposed) return;
     this.hint = "";
+
+    if (this._handleMouse(data)) return;
 
     if (this.modal) {
       this._handleModalInput(data);
@@ -198,6 +226,10 @@ export class FleetBrowser {
   }
 
   _handleModalInput(data) {
+    if (matchesKey(data, "ctrl+g")) {
+      void this._editArtifact();
+      return;
+    }
     if (matchesKey(data, "q") || matchesKey(data, "escape") || matchesKey(data, "o")) {
       this.modal.viewer.dispose();
       this.modal = null;
@@ -211,6 +243,43 @@ export class FleetBrowser {
     else if (matchesKey(data, "pageDown") || matchesKey(data, "shift+down")) void this._modalScroll(this._detailHeight());
     else if (matchesKey(data, "end")) void this._modalEnd();
     else if (matchesKey(data, "home")) void this._modalHome();
+  }
+
+  /** SGR wheel routing: modal first, otherwise the focused pane. Wheel-up
+   *  maps to negative movement, wheel-down to positive, exactly like the
+   *  up/down keys. Returns true when the chunk was mouse input (consumed). */
+  _handleMouse(data) {
+    const packets = parseSgrMousePackets(data);
+    if (!packets) return false;
+    let delta = 0;
+    for (const packet of packets) {
+      if (packet.final !== "M") continue;
+      const button = packet.code & ~(4 | 8 | 16 | 32); // strip shift/alt/ctrl/super
+      if (button === 64) delta -= MOUSE_WHEEL_LINES; // wheel up
+      else if (button === 65) delta += MOUSE_WHEEL_LINES; // wheel down
+    }
+    if (delta !== 0) {
+      if (this.modal) void this._modalScroll(delta);
+      else if (this.focus === "roster") this._moveSelection(delta / MOUSE_WHEEL_LINES);
+      else this._scrollBy(delta);
+    }
+    return true;
+  }
+
+  _enableMouseReporting() {
+    try {
+      this.tui?.terminal?.write?.(SGR_MOUSE_ENABLE);
+    } catch {
+      /* terminal may be gone during teardown */
+    }
+  }
+
+  _disableMouseReporting() {
+    try {
+      this.tui?.terminal?.write?.(SGR_MOUSE_DISABLE);
+    } catch {
+      /* terminal may be gone during teardown */
+    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -708,6 +777,66 @@ export class FleetBrowser {
     void this._modalFill();
   }
 
+  /** Ctrl+G in the artifact modal: open the real `fullOutputPath` in the
+   *  external editor (Pi handoff contract: stop TUI, spawn with inherited
+   *  stdio, await exit, always restart TUI + force redraw). Spawn failures and
+   *  non-zero exits stay visible as modal errors; success recreates the paged
+   *  viewer from a fresh identity/size state so atomic-save rewrites read
+   *  cleanly. */
+  async _editArtifact() {
+    if (this.editingArtifact) return;
+    const modal = this.modal;
+    const path = modal.viewer.path;
+    const editor = (this.editorCommand ?? "").trim();
+    if (!editor) {
+      modal.error = "no external editor configured (set settings.json externalEditor, $VISUAL, or $EDITOR)";
+      this._requestRender();
+      return;
+    }
+    if (!existsSync(path)) {
+      modal.error = "artifact unavailable: file does not exist (cannot edit)";
+      this._requestRender();
+      return;
+    }
+    const [command, ...args] = editor.split(" ").filter(Boolean);
+    this.editingArtifact = true;
+    let outcome;
+    try {
+      this._disableMouseReporting();
+      this.tui.stop();
+      outcome = await new Promise((resolve) => {
+        const child = spawn(command, [...args, path], { stdio: "inherit", shell: process.platform === "win32" });
+        child.once("error", (error) => resolve({ error }));
+        child.once("close", (code) => resolve({ code }));
+      });
+    } catch (error) {
+      outcome = { error };
+    } finally {
+      try {
+        this.tui.start();
+        // tui.start() resets terminal modes; restore Fleet's mode only while
+        // Fleet still owns the terminal (dispose may run while the editor is open).
+        if (!this.disposed) this._enableMouseReporting();
+      } catch (error) {
+        outcome = { error: new Error(`TUI restart failed: ${error.message}`) };
+      }
+      this.editingArtifact = false;
+    }
+    this._requestRender(true);
+    if (this.disposed || !this.modal) return;
+    if (outcome.error) {
+      this.modal.error = `editor failed to launch: ${outcome.error.message}`;
+    } else if (outcome.code !== 0) {
+      this.modal.error = `editor exited with code ${outcome.code ?? "signal"}`;
+    } else {
+      // Fresh viewer: the editor may have atomic-saved a replacement inode.
+      this.modal.viewer.dispose();
+      this.modal = { viewer: new ArtifactViewer(path), rows: [], error: null, atEnd: false, hist: [], gen: 0 };
+      void this._modalFill();
+    }
+    this._requestRender();
+  }
+
   _modalEnd() {
     const modal = this.modal;
     if (!modal) return;
@@ -916,11 +1045,11 @@ export class FleetBrowser {
     const th = this.theme;
     let help;
     if (this.modal) {
-      help = "↑↓/PgUp/PgDn scroll · End/Home jump · q/Esc close";
+      help = "↑↓/PgUp/PgDn/wheel scroll · End/Home jump · Ctrl+G edit · q/Esc close";
     } else {
       help = this.focus === "roster"
-        ? "↑↓/j/k select · Tab detail · q close"
-        : "PgUp/PgDn scroll · End follow · e expand · o artifact · r refresh · Tab roster · q close";
+        ? "↑↓/j/k/wheel select · Tab detail · q close"
+        : "PgUp/PgDn/wheel scroll · End follow · e expand · o artifact · r refresh · Tab roster · q close";
     }
     let status = "";
     if (this.modal) status = "artifact";
@@ -938,10 +1067,10 @@ export class FleetBrowser {
   // Helpers
   // ─────────────────────────────────────────────────────────────────────────
 
-  _requestRender() {
+  _requestRender(force = false) {
     if (this.disposed || this.closed) return;
     try {
-      this.tui.requestRender();
+      this.tui.requestRender(force);
     } catch {
       /* tui may be gone during teardown */
     }

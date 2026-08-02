@@ -25,7 +25,8 @@ This package owns **only the consumer**:
 - `artifact-viewer.mjs` — paged `fullOutputPath` viewer (bounded by viewport,
   not artifact size).
 - `fleet-browser.mjs` — the FleetBrowser component (roster/detail/modal,
-  watcher pipeline, pause semantics, dispose hygiene).
+  watcher pipeline, pause semantics, mouse-wheel navigation, configurable
+  external-editor artifact handoff, dispose hygiene).
 
 It contains **no producer logic** and **no upstream subagent/Trellis execution
 engine code**. Producers (pi-subagents, Trellis, or any future adapter) only
@@ -85,10 +86,13 @@ or stale artifacts produce visible errors, never silent fallbacks.
 
 ## UI
 
-- `Tab` switches pane focus; `↑↓`/`j`/`k` roster selection; `PgUp`/`PgDn` and
-  `↑↓` scroll the detail; `End` follows (drains pending updates); `e`/`Enter`
-  expands/collapses the anchored unit; `o` opens a `fullOutputPath` artifact
-  (paged viewer); `r` forces a refresh; `q`/`Esc` closes.
+- `Tab` switches pane focus; `↑↓`/`j`/`k` or the mouse wheel changes roster
+  selection; `PgUp`/`PgDn`, `↑↓`, or the mouse wheel scrolls detail; `End`
+  follows (drains pending updates); `e`/`Enter` expands/collapses the anchored
+  unit; `o` opens a `fullOutputPath` artifact (paged viewer), where the mouse
+  wheel scrolls and `Ctrl+G` edits the original artifact with Pi's configured
+  `externalEditor` (`$VISUAL`, `$EDITOR`, then `nvim` are fallbacks); `r` forces
+  a refresh; `q`/`Esc` closes.
 - Live follow pauses when you scroll away (no session reads happen — a bounded
   "N updates pending" state is kept); `End` resumes and drains; `r` forces.
 - Expensive blocks (tool arguments/results, thinking, compaction/branch

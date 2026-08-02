@@ -20,6 +20,7 @@
 // producer logic and no upstream subagent/trellis execution engine code.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { FleetBrowser } from "./fleet-browser.mjs";
@@ -48,6 +49,33 @@ function fleetRunsRoot(): string {
   return process.env.PI_FLEET_RUNS_DIR || join(homedir(), ".pi", "fleet", "runs");
 }
 
+/** Global settings path, mirroring pi's SettingsManager ($PI_CODING_AGENT_DIR
+ *  overrides the agent dir). */
+export function defaultSettingsPath(): string {
+  return join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "settings.json");
+}
+
+/** Resolve the external editor command once per /fleet open: global
+ *  `settings.json` `externalEditor`, then $VISUAL, then $EDITOR, then the
+ *  platform fallback (nvim here; notepad on Windows). A missing settings file
+ *  falls through; malformed or unreadable settings fail loudly. */
+export function resolveEditorCommand(settingsPath: string = defaultSettingsPath()): string {
+  let raw: string;
+  try {
+    raw = readFileSync(settingsPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    raw = "{}";
+  }
+  const settings = JSON.parse(raw) as { externalEditor?: unknown };
+  if (typeof settings.externalEditor === "string" && settings.externalEditor.trim() !== "") {
+    return settings.externalEditor;
+  }
+  const envEditor = process.env.VISUAL || process.env.EDITOR;
+  if (envEditor) return envEditor;
+  return process.platform === "win32" ? "notepad" : "nvim";
+}
+
 /** Open the in-process FleetBrowser scoped to the invoking session. */
 async function openFleet(ctx: FleetCtx): Promise<void> {
   if (ctx.mode !== "tui") {
@@ -60,6 +88,13 @@ async function openFleet(ctx: FleetCtx): Promise<void> {
     return;
   }
   const cwd = ctx.sessionManager?.getCwd?.() ?? process.cwd();
+  let editorCommand: string;
+  try {
+    editorCommand = resolveEditorCommand();
+  } catch (error) {
+    ctx.ui?.notify?.(`Cannot resolve external editor: ${(error as Error).message}`, "error");
+    return;
+  }
   await ctx.ui?.custom?.((tui, theme, _keybindings, done) => {
     const browser = new FleetBrowser({
       tui,
@@ -68,6 +103,7 @@ async function openFleet(ctx: FleetCtx): Promise<void> {
       sessionId,
       runsDir: fleetRunsRoot(),
       cwd,
+      editorCommand,
     });
     return browser;
   });

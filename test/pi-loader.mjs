@@ -25,11 +25,14 @@ export async function createPiJiti() {
   });
 }
 
-/** Minimal fake TUI: the pi components only call requestRender(). */
+/** Minimal fake TUI with terminal mode writes and editor stop/start hooks. */
 export function fakeTui(columns = 120, rows = 40) {
+  const writes = [];
   return {
-    terminal: { columns, rows },
+    terminal: { columns, rows, writes, write(data) { writes.push(data); } },
     requestRender() {},
+    stop() {},
+    start() {},
   };
 }
 
