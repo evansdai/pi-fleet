@@ -18,31 +18,36 @@ VIEW="$BIN/view-session.mjs"
 # A sessionFile may point at a not-yet-created file (a trellis run's record is written
 # before pi persists the session JSONL); pi-fleet tolerates that — the running row is
 # listed, and tail -F waits for the file to appear.
-# Node is already required by view-session.mjs. Use the canonical validator for
-# explicit v1 records; keep the permissive status aliases only for unversioned legacy records.
+# Node is already required by view-session.mjs. Classification lives in
+# fleet-record-v2.mjs (v2/v1/legacy/invalid); the status->glyph map lives in
+# fleet-glyphs.mjs — both are shared with the in-process /fleet UI.
 NODE_ROSTER='
 import fs from "node:fs";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
-const { validateFleetRunRecordV1 } = await import(pathToFileURL(process.env.PI_FLEET_CONTRACT));
+const { classifyFleetRecord } = await import(pathToFileURL(process.env.PI_FLEET_RECORDS));
+const { statusGlyph } = await import(pathToFileURL(process.env.PI_FLEET_GLYPHS));
 const m={queued:"running",running:"running",pending:"running",completed:"succeeded",steered:"succeeded",succeeded:"succeeded",aborted:"failed",error:"failed",failed:"failed",stopped:"cancelled",cancelled:"cancelled"};
-const g={running:"\u25CF",succeeded:"\u2713",failed:"\u2717",cancelled:"\u25A0"};
 let out="";
 readline.createInterface({input:process.stdin}).on("line",p=>{
   let j;try{j=JSON.parse(fs.readFileSync(p,"utf8"))}catch(e){return}
   if(!j||typeof j!=="object"||Array.isArray(j))return;
-  if(Object.hasOwn(j,"version") ? validateFleetRunRecordV1(j).length : !j.sessionFile)return;
-  const st=m[j.status]||j.status||"running",gy=g[st]||"?";
-  const s=(Date.now()-(j.startedAt||0))/1000;
+  const c=classifyFleetRecord(j);
+  if(c.kind==="invalid")return;
+  const r=c.record;
+  if(!r.sessionFile)return; // starting-state v2 rows are absent from the legacy roster (design)
+  const st=m[r.status]||r.status||"running",gy=statusGlyph(st)||"?";
+  const s=(Date.now()-(r.startedAt||0))/1000;
   const rel=s<0?"now":s<60?Math.floor(s)+"s":s<3600?Math.floor(s/60)+"m":s<86400?Math.floor(s/3600)+"h":Math.floor(s/86400)+"d";
-  const desc=(j.prompt||"").replace(/\u001b\[[0-9;]*m/g,"").replace(/\n/g," ").slice(0,120);
-  out+=[j.startedAt||0,j.sessionFile,st,j.source||"?",gy,j.agent||"?",rel,desc].join("\t")+"\n";
+  const desc=(r.prompt||"").replace(/\u001b\[[0-9;]*m/g,"").replace(/\n/g," ").slice(0,120);
+  out+=[r.startedAt||0,r.sessionFile,st,r.source||"?",gy,r.agent||"?",rel,desc].join("\t")+"\n";
 }).on("close",()=>process.stdout.write(out));
 '
 
 build_lines() {
   find "$RUNS" -maxdepth 2 -name '*.json' -print 2>/dev/null |
-    PI_FLEET_CONTRACT="$BIN/../fleet-record-v1.mjs" node --input-type=module -e "$NODE_ROSTER"
+    PI_FLEET_RECORDS="$BIN/../fleet-record-v2.mjs" PI_FLEET_GLYPHS="$BIN/../fleet-glyphs.mjs" \
+    node --input-type=module -e "$NODE_ROSTER"
 }
 need() { command -v "$1" >/dev/null 2>&1; }
 

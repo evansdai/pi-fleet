@@ -2,29 +2,58 @@
 
 Source-agnostic fleet roster for [Pi](https://github.com/earendil-works/pi-mono):
 browse subagent run transcripts from any producer that writes `FleetRunRecord`
-v1 records to disk.
+v2 records to disk.
 
 This package owns **only the consumer**:
 
-- `pi-fleet` — roster CLI (POSIX sh + fzf + less): scans run records, lists
-  them, opens the selected transcript.
-- `bin/view-session.mjs` — renders a Pi v3 session JSONL to ANSI stdout.
-- `fleet-record-v1.mjs` — the versioned, closed `FleetRunRecord` v1 contract
-  (validator + atomic writer) that producers write and this roster reads.
-- `index.ts` — Pi extension registering the `/fleet` command (opens the roster
-  in a side pane).
+- `index.ts` — Pi extension registering the `/fleet` command: an **in-process,
+  full-screen inspector** (`ctx.ui.custom()`, non-overlay) with a roster pane
+  (this session's runs) + a formatted transcript pane (active branch, live
+  follow, resource-pausing scroll-away, paged full-output artifacts).
+- `bin/pi-fleet` — **legacy/debug** roster CLI (POSIX sh + fzf + less): kept
+  during rollout as a fallback; v2-tolerant, skips starting-state rows.
+- `bin/view-session.mjs` — **legacy/debug** ANSI renderer for a Pi v3 session
+  JSONL (used by the CLI).
+- `fleet-record-v1.mjs` / `fleet-record-v2.mjs` — the versioned, closed
+  `FleetRunRecord` contracts; v2 adds `parentSessionId` and nullable
+  `sessionFile`. `classifyFleetRecord()` is the single classification policy
+  shared by the UI and the legacy CLI.
+- `session-index.mjs` — strict incremental JSONL tail parser (byte-offset
+  commits, visible parse errors, identity-change resets).
+- `display-units.mjs` / `unit-renderer.mjs` — per-display-unit lazy rendering
+  with a byte-bounded LRU (tool call + paired result = one unit).
+- `artifact-viewer.mjs` — paged `fullOutputPath` viewer (bounded by viewport,
+  not artifact size).
+- `fleet-browser.mjs` — the FleetBrowser component (roster/detail/modal,
+  watcher pipeline, pause semantics, dispose hygiene).
 
 It contains **no producer logic** and **no upstream subagent/Trellis execution
 engine code**. Producers (pi-subagents, Trellis, or any future adapter) only
 write conforming records under the runs directory.
 
-## Record contract
+## Record contract (v2)
 
 Producers write one JSON record per run to
 `$PI_FLEET_RUNS_DIR/<source>/<id>.json` (default `~/.pi/fleet/runs`).
 
-Required fields: `version: 1`, `source`, `id`, `agent`, `status`, `startedAt`,
-`finishedAt`, `prompt`, `sessionFile`, `error`.
+Required fields: `version: 2`, `source`, `id`, `agent`, `status`, `startedAt`,
+`finishedAt`, `prompt`, `error`, `parentSessionId`. `sessionFile` is **nullable**.
+
+```jsonc
+{
+  "version": 2,                 // required
+  "source": "pi-subagents",     // == directory name
+  "id": "<stable-id>",
+  "agent": "Explore",
+  "status": "running",          // running|succeeded|failed|cancelled
+  "startedAt": 1722300000000,
+  "finishedAt": null,
+  "prompt": "<label>",
+  "sessionFile": null,          // NULLABLE: null until the child JSONL is derivable
+  "error": null,
+  "parentSessionId": "<invoking-primary-session-uuid>"  // required, non-empty
+}
+```
 
 | status | `finishedAt` | `error` |
 |---|---|---|
@@ -33,35 +62,58 @@ Required fields: `version: 1`, `source`, `id`, `agent`, `status`, `startedAt`,
 | `failed` | required | non-empty string |
 | `cancelled` | required | non-empty diagnostic |
 
-`sessionFile` is required and non-empty: the roster cannot open a run without a
-transcript path. A producer must not publish a record until the session file
-path is known. Records without an explicit `version` are read as legacy v1
-during migration; new producers must emit `version: 1`.
+- `parentSessionId` is the invoking primary Pi session UUID
+  (`ctx.sessionManager.getSessionId()` at spawn). `/fleet` lists **only** v2
+  records whose `parentSessionId` equals the invoking session id.
+- `sessionFile: null` while running renders as the explicit **starting** state
+  in the UI; terminal records with `sessionFile: null` stay visible with their
+  diagnostic.
+- v1 and unversioned legacy records stay on disk and are **excluded** from
+  `/fleet` (they cannot be safely attributed to a session). The legacy CLI
+  still reads them; v2 is a superset of what it reads.
+- Writes are atomic (temp + rename). `id` is fixed at creation; only
+  `status`/`finishedAt`/`error`/`sessionFile` change between rewrites.
 
-See `fleet-record-v1.mjs` for the canonical validator and `test/` for
-conformance fixtures (running, succeeded, failed, cancelled, invalid, partial,
-and atomic-replacement cases).
+## Storage boundary
+
+Fleet renders every message stored on the selected run's active ancestry path
+(pre-compaction history included, abandoned branches excluded, retained-tail
+entries not duplicated) plus readable `fullOutputPath` artifacts. It **cannot
+recover bytes that Pi or the originating tool never persisted** — that
+boundary is stated in the UI footer/help text. Missing, unreadable, replaced,
+or stale artifacts produce visible errors, never silent fallbacks.
+
+## UI
+
+- `Tab` switches pane focus; `↑↓`/`j`/`k` roster selection; `PgUp`/`PgDn` and
+  `↑↓` scroll the detail; `End` follows (drains pending updates); `e`/`Enter`
+  expands/collapses the anchored unit; `o` opens a `fullOutputPath` artifact
+  (paged viewer); `r` forces a refresh; `q`/`Esc` closes.
+- Live follow pauses when you scroll away (no session reads happen — a bounded
+  "N updates pending" state is kept); `End` resumes and drains; `r` forces.
+- Expensive blocks (tool arguments/results, thinking, compaction/branch
+  detail) render collapsed by default; expansion is local.
 
 ## Dependencies
 
-- **Pi** (resolves the `pi` bin on `$PATH` to locate the session SDK). Tested
-  host: **Pi 0.83.0 / session v3**. Re-run the renderer smoke before declaring
-  support for another Pi release.
-- **fzf** and **less** for the interactive roster.
-- **node** (for the renderer and contract validator).
-- Optional: **herdr** or **tmux** for the side-pane launcher; otherwise `/fleet`
-  prints the resolved roster script path. Launcher selection is configurable via
-  the `PI_FLEET_LAUNCHER` env var (`auto` (default: probe `HERDR_ENV` then `TMUX`)
-  | `herdr` | `tmux` | `notify`); set it in pi-config to keep personal launcher
-  policy out of this package.
+- **Pi** (resolves the `pi` bin on `$PATH` to locate the session SDK + TUI).
+  Tested host: **Pi 0.83.0 / session v3**.
+- **fzf** and **less** for the legacy/debug roster CLI only.
+- **node** (for the renderer, contract validators, and tests).
+
+`PI_FLEET_LAUNCHER` is **removed**: the old external-pane launcher (herdr/tmux
+spawn of `bin/pi-fleet`) is no longer the `/fleet` action — the in-process
+component is the only launcher. The bin scripts remain as an explicit
+legacy/debug path during rollout and are removed in a follow-up after parity
+verification.
 
 No npm runtime dependencies, so `pi install` needs no network. To typecheck the
 extension entry in a dev checkout, install pinned tooling manually, then typecheck:
 
-  npm i -D typescript@5 @types/node@22 @earendil-works/pi-coding-agent@^0.83.0
-  npx tsc -p tsconfig.json
-
-# Verified 2026-07-31 on Pi 0.83.0 (typescript 5.x): "No errors found".
+```bash
+npm i -D typescript@5 @types/node@22 @earendil-works/pi-coding-agent@^0.83.0
+npx tsc -p tsconfig.json
+```
 
 `npm test` needs only node + bash. The published `package.json` ships zero
 dependencies intentionally: declaring devDependencies would make Pi's
@@ -91,7 +143,7 @@ subdirectory selection is not documented and not relied upon).
 ## Verify
 
 ```bash
-npm test                      # contract conformance + roster version migration
+npm test                      # contract conformance + roster version migration + UI/live/perf gates
 npx tsc -p tsconfig.json      # optional: typecheck extension entry (dev tooling installed)
 ```
 
@@ -100,13 +152,17 @@ npx tsc -p tsconfig.json      # optional: typecheck extension entry (dev tooling
 Remove the exact configured source (a Git pin is not matched by its package
 name):
 
-  pi remove git:github.com/evansdai/pi-fleet@<40-char-commit-sha>
+```bash
+pi remove git:github.com/evansdai/pi-fleet@<40-char-commit-sha>
+```
 
 That deletes the package and its managed checkout. Because this package owns
 only the consumer and writes nothing outside the runs directory it reads,
 removal leaves all producers (pi-subagents, Trellis) fully functional; only the
 `/fleet` command and roster CLI go away. To revert a promoted pin, restore the
 previous exact commit in settings and re-run `pi list` + a startup smoke.
+v2 records are forward-compatible with the previous consumer (extra field
+ignored, `sessionFile: null` rows skipped).
 
 ## Provenance, license, support
 

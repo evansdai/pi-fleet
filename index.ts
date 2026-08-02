@@ -1,88 +1,80 @@
 // @evansdai/pi-fleet — source-agnostic fleet roster extension.
 //
-// Registers the `/fleet` command, which opens the `pi-fleet` roster CLI in a
-// side pane (herdr split, tmux split, or a guidance notify). The roster scans
-// on-disk FleetRunRecord v1 records from any producer (pi-subagents, trellis,
-// ...) under $PI_FLEET_RUNS_DIR (default ~/.pi/fleet/runs) and opens the
-// selected transcript with view-session.mjs.
+// Registers the `/fleet` command, which opens the in-process FleetBrowser: a
+// full-screen, non-overlay `ctx.ui.custom()` component (roster pane + detail
+// pane) that lists ONLY v2 run records whose `parentSessionId` equals the
+// invoking Pi session id, and renders the selected run's formatted session
+// transcript (active branch, pre-compaction history included) with live
+// follow, resource-pausing scroll-away, and a paged full-output artifact
+// viewer. See design.md for the v2 record contract and rendering resource
+// contracts.
 //
-// This package owns ONLY the consumer: the roster CLI, the renderer, and the
-// versioned record contract. It contains no producer logic and no upstream
-// subagent/trellis execution engine code. Personal pane/keybinding policy
-// (e.g. ctrl+s) stays in the deployment config; only the `/fleet` command
-// lives here.
+// The old external-pane launcher (herdr/tmux spawn of bin/pi-fleet) is
+// REMOVED as the command action: the bin scripts remain as an explicit
+// legacy/debug path during rollout, but `/fleet` no longer launches them.
+// The `PI_FLEET_LAUNCHER` env override is therefore removed as well — the
+// in-process component is the only launcher now.
+//
+// This package owns ONLY the consumer: the in-process UI, the legacy roster
+// CLI, the renderer, and the versioned record contract. It contains no
+// producer logic and no upstream subagent/trellis execution engine code.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { FleetBrowser } from "./fleet-browser.mjs";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const PI_FLEET = join(__dirname, "bin", "pi-fleet");
+type CustomFactory = (
+  tui: unknown,
+  theme: unknown,
+  keybindings: unknown,
+  done: (result?: unknown) => void,
+) => unknown;
 
 interface FleetCtx {
   mode?: string;
   ui?: {
     notify?: (msg: string, type?: "info" | "warning" | "error") => void;
+    custom?: (factory: CustomFactory, options?: unknown) => Promise<unknown>;
+  };
+  sessionManager?: {
+    getSessionId?: () => string;
+    getCwd?: () => string;
   };
 }
 
-/**
- * Open the `pi-fleet` roster in a side pane. Launcher selection is configurable
- * via `PI_FLEET_LAUNCHER` (auto | herdr | tmux | notify); `auto` probes `HERDR_ENV`
- * then `TMUX`, then falls back to a guidance notify. Personal defaults belong in
- * pi-config via this env var; the package ships only the generic auto-detect.
- */
-async function openFleetPane(ctx: FleetCtx): Promise<void> {
-  if (ctx.mode !== "tui") {
-    ctx.ui?.notify?.("/fleet is available in interactive mode", "warning");
-    return;
-  }
-  const launcher = (process.env.PI_FLEET_LAUNCHER ?? "auto").toLowerCase();
-  const useHerdr = launcher === "herdr" || (launcher === "auto" && !!process.env.HERDR_ENV);
-  const useTmux = launcher === "tmux" || (launcher === "auto" && !!process.env.TMUX);
-  if (useHerdr) {
-    const split = spawnSync("herdr", ["pane", "split", "--current", "--direction", "right", "--no-focus"], {
-      encoding: "utf8",
-    });
-    if (split.status !== 0) {
-      ctx.ui?.notify?.(`herdr pane split failed: ${split.stderr || split.stdout}`, "error");
-      return;
-    }
-    let paneId: string | undefined;
-    try {
-      const out = JSON.parse(split.stdout);
-      paneId =
-        out?.result?.pane?.pane_id ??
-        out?.result?.pane?.id ??
-        out?.pane?.pane_id ??
-        out?.pane?.id ??
-        out?.pane_id ??
-        out?.id ??
-        (Array.isArray(out?.result) ? out.result[0]?.pane_id : undefined);
-    } catch {
-      /* fall through */
-    }
-    if (!paneId) {
-      ctx.ui?.notify?.("Could not parse new pane id from `herdr pane split` output.", "error");
-      return;
-    }
-    spawn("herdr", ["pane", "run", paneId, PI_FLEET], { stdio: "ignore", detached: true }).unref();
-    ctx.ui?.notify?.("Opened fleet roster in a side pane.", "info");
-  } else if (useTmux) {
-    spawn("tmux", ["split-window", "-h", PI_FLEET], { stdio: "ignore", detached: true }).unref();
-    ctx.ui?.notify?.("Opened fleet roster in a tmux side pane.", "info");
-  } else {
-    ctx.ui?.notify?.(`Open a terminal pane and run: ${PI_FLEET}`, "info");
-  }
+/** Fleet runs root: $PI_FLEET_RUNS_DIR (test override) else ~/.pi/fleet/runs. */
+function fleetRunsRoot(): string {
+  return process.env.PI_FLEET_RUNS_DIR || join(homedir(), ".pi", "fleet", "runs");
 }
-
 
 export default async function (pi: ExtensionAPI): Promise<void> {
   // Non-optional: fail loudly on a host whose Pi lacks registerCommand instead
   // of silently registering nothing.
   pi.registerCommand("fleet", {
-    description: "Browse fleet subagent transcripts in a side pane (pi-fleet).",
-    handler: async (_args: string, ctx: FleetCtx) => openFleetPane(ctx),
+    description: "Browse this session's subagent runs (in-process inspector).",
+    handler: async (_args: string, ctx: FleetCtx) => {
+      if (ctx.mode !== "tui") {
+        ctx.ui?.notify?.("/fleet is available in interactive mode", "warning");
+        return;
+      }
+      const sessionId = ctx.sessionManager?.getSessionId?.();
+      if (!sessionId) {
+        ctx.ui?.notify?.("Cannot scope /fleet: no session id available.", "error");
+        return;
+      }
+      const cwd = ctx.sessionManager?.getCwd?.() ?? process.cwd();
+      await ctx.ui?.custom?.((tui, theme, _keybindings, done) => {
+        const browser = new FleetBrowser({
+          tui,
+          theme,
+          done,
+          sessionId,
+          runsDir: fleetRunsRoot(),
+          cwd,
+        });
+        return browser;
+      });
+    },
   });
 }

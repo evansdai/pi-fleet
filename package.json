@@ -1,11 +1,11 @@
 {
   "name": "@evansdai/pi-fleet",
-  "version": "0.1.0",
-  "description": "Source-agnostic fleet roster: browse subagent run transcripts from any producer that writes FleetRunRecord v1 records.",
+  "version": "0.2.0",
+  "description": "Source-agnostic fleet roster: in-process /fleet inspector for this session's subagent runs (FleetRunRecord v2).",
   "type": "module",
   "main": "./index.ts",
   "scripts": {
-    "test": "node --test test/fleet-record-v1.test.mjs test/extension-register.test.mjs && bash test/record-versions.sh"
+    "test": "node --test test/fleet-record-v1.test.mjs test/fleet-record-v2.test.mjs test/session-index.test.mjs test/session-walk.test.mjs test/unit-renderer.test.mjs test/live-follow.test.mjs test/artifact-viewer.test.mjs test/perf-gates.test.mjs test/extension-register.test.mjs && bash test/record-versions.sh"
   },
   "pi": {
     "extensions": ["./index.ts"]
