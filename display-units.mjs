@@ -132,6 +132,7 @@ export function buildDisplayUnits(projected, { expandDefault = false } = {}) {
 
     if (role === "assistant") {
       const hasToolCalls = Array.isArray(message.content) && message.content.some((c) => c?.type === "toolCall");
+      const hasThinking = Array.isArray(message.content) && message.content.some((c) => c?.type === "thinking");
       if (hasToolCalls) {
         flushRound();
         const toolCallIds = new Set(
@@ -146,7 +147,9 @@ export function buildDisplayUnits(projected, { expandDefault = false } = {}) {
           entryIds: [entry.id],
           entry,
           revision: meta?.end ?? 0,
-          expanded: true,
+          // Thinking blocks are expensive to render: collapsed by default,
+          // local expansion keeps them reachable (resource design).
+          expanded: !hasThinking,
         });
       }
       continue;

@@ -55,10 +55,15 @@ export class ArtifactViewer {
     this.pos = { lineIndex: 0, byteOffsetInLine: 0 };
     // Decoded segment cache: decoded text at exactly `pos`, un-consumed.
     this.seg = null; // { lineIndex, byteOffsetInLine, rest }
+    // Persistent decoder: a multibyte char split across segment reads must
+    // not be cut — write() buffers trailing bytes until the next segment
+    // (check: artifact decoding not UTF-8 boundary-safe).
+    this.decoder = new StringDecoder("utf8");
   }
 
   async open() {
     if (this.disposed) throw new Error("artifact viewer disposed");
+    this.decoder = new StringDecoder("utf8");
     try {
       const s = await stat(this.path);
       this.size = s.size;
@@ -166,7 +171,7 @@ export class ArtifactViewer {
     const { bytesRead } = await this.fd.read(buf, 0, readLen, lineStart + this.pos.byteOffsetInLine);
     if (bytesRead === 0) return;
     this.bytesRead += bytesRead;
-    const text = new StringDecoder("utf8").write(buf.subarray(0, bytesRead)).replace(/\u0000/g, "").replace(/\r/g, "");
+    const text = this.decoder.write(buf.subarray(0, bytesRead)).replace(/\u0000/g, "").replace(/\r/g, "");
     this.seg = { lineIndex: this.pos.lineIndex, byteOffsetInLine: this.pos.byteOffsetInLine, rest: text };
   }
 
@@ -235,6 +240,7 @@ export class ArtifactViewer {
     if (lineIndex < 0 || lineIndex >= this.lineStarts.length) return false;
     this.pos = { lineIndex, byteOffsetInLine: byteOffsetInLine ?? 0 };
     this.seg = null;
+    this.decoder = new StringDecoder("utf8");
     return true;
   }
 

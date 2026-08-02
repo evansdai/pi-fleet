@@ -81,6 +81,7 @@ export class FleetBrowser {
     this.pendingUpdates = 0;
     this.detailPhase = "idle"; // idle | starting | opening | open | error
     this.detailError = null;
+    this.indexNotice = null;
     this.opening = null; // { bytesRead, size } progress
     this.expandedUnits = new Map();
     this.abort = new AbortController();
@@ -238,6 +239,15 @@ export class FleetBrowser {
       previousSelected.record.status === "running" && currentSelected.record.status !== "running"
     ) {
       this._onTerminalTransition(currentSelected.record);
+    } else if (
+      // Starting -> live: the selected run was in the starting state (running
+      // with sessionFile null) and its producer published the transcript path.
+      previousSelected?.kind === "v2" && currentSelected?.kind === "v2" &&
+      previousSelected.record.status === "running" &&
+      previousSelected.record.sessionFile == null &&
+      currentSelected.record.sessionFile != null
+    ) {
+      void this.openDetail(currentSelected);
     }
     if (this.selectedId && !currentSelected) {
       this.selectedId = null;
@@ -341,6 +351,7 @@ export class FleetBrowser {
       this._requestRender();
     };
     this.opening = { bytesRead: 0, size: 0 };
+    this._committedPathIds = [];
     this.detailPhase = "opening";
     this._requestRender();
     const index = createSessionIndex(path, { signal: this.abort.signal, onProgress: progress });
@@ -377,7 +388,31 @@ export class FleetBrowser {
   }
 
   _commitIndex() {
-    this.units = buildDisplayUnits(this.index.projectActiveBranch());
+    const ids = this.index.activePathIds;
+    const prevIds = this._committedPathIds ?? [];
+    const prefixMatches =
+      ids.length >= prevIds.length && prevIds.every((id, i) => ids[i] === id);
+    if (prevIds.length === 0 || !prefixMatches || ids.length === prevIds.length) {
+      // First open, branch repoint, or reset: full rebuild. (Rare: appends
+      // only extend the leaf; a repoint is a fresh projection.)
+      this._committedPathIds = ids.slice();
+      this.units = buildDisplayUnits(this.index.projectActiveBranch());
+    } else {
+      // Incremental tail (resource design: an append must not rebuild
+      // immutable historical units — O(new tail), not O(transcript)).
+      let tailEntries = ids.length - prevIds.length;
+      let cut = this.units.length;
+      const last = this.units[this.units.length - 1];
+      if (last?.kind === "toolRound" && last.results.length === 0) {
+        // The appended tail completes the open round: rebuild from its
+        // assistant entry so the pairing stays inside one unit list.
+        cut -= 1;
+        tailEntries += 1;
+      }
+      const suffix = buildDisplayUnits(this.index.projectActiveBranch(ids.length - tailEntries));
+      this.units = cut === 0 ? suffix : [...this.units.slice(0, cut), ...suffix];
+      this._committedPathIds = ids.slice();
+    }
     this._jumpToEnd();
   }
 
@@ -456,10 +491,15 @@ export class FleetBrowser {
       const result = await this.index.refresh();
       if (this.disposed || gen !== this.gen) return;
       if (result.reset) {
-        // Explicit rebuild (identity change / truncation) — visible error kept.
+        // Explicit rebuild (identity change / truncation): keep the reason
+        // visible — index.open() performs its own silent reset, so the error
+        // must be captured here first (check: reset diagnostics lost).
+        this.indexNotice = result.error?.message ?? "session file changed — rebuilt from scratch";
         await this.index.open();
         if (this.disposed || gen !== this.gen) return;
         this.detailPhase = "open";
+      } else {
+        this.indexNotice = null;
       }
       this.pendingUpdates = 0;
       this._commitIndex();
@@ -777,6 +817,9 @@ export class FleetBrowser {
         lines.push(truncateToWidth(th.fg("dim", ` indexing session… ${this.opening?.bytesRead ?? 0} bytes read${this.opening?.size ? ` / ${this.opening.size}` : ""}`), width));
         break;
       case "open": {
+        if (this.indexNotice) {
+          lines.push(truncateToWidth(th.fg("warning", ` \u26a0 ${this.indexNotice}`), width));
+        }
         for (const error of this.index?.errors ?? []) {
           lines.push(truncateToWidth(th.fg("error", ` ✗ parse error at line ${error.lineNo} (bytes ${error.byteStart}–${error.byteEnd}): ${error.message}`), width));
           lines.push(truncateToWidth(th.fg("dim", `   ${error.preview.replace(/\n/g, " ")}`), width));

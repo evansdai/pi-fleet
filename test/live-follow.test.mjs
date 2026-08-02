@@ -5,7 +5,7 @@
 // Deterministic drivers: append + `_onSessionEvent()`/`scanRoster()` (the
 // real fs.watch pipeline also fires, but the debounce+gate serializes it).
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, appendFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, appendFileSync, readFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,6 +118,33 @@ try {
     assert.ok(await waitFor(() => browser.detailPhase === "starting"), "running + null sessionFile => starting state");
     const rendered4 = browser.render(120).join("\n");
     assert.ok(rendered4.includes("starting"), "starting state is explicit in the UI");
+
+    // --- starting -> live: producer publishes the transcript path -----------
+    // The selected run stays running but gains sessionFile; the detail must
+    // transition out of "starting" and open the transcript (R1/AC2/AC5).
+    writeFileSync(
+      join(sourceDir, "run-2.json"),
+      JSON.stringify(record({ id: "run-2", prompt: "starting run", sessionFile: join(dir, "session2.jsonl") })),
+    );
+    writeFileSync(join(dir, "session2.jsonl"), msg("s1", null, "user", "live after starting") + msg("s2", "s1", "assistant", "second reply"));
+    browser.scanRoster();
+    assert.ok(await waitFor(() => browser.detailPhase === "open"), "starting run transitions to live when its session path appears");
+    const rendered5 = browser.render(120).join("\n");
+    assert.ok(rendered5.includes("live after starting"), "the newly-published transcript renders");
+
+    // --- identity change: explicit visible rebuild (reset diagnostics) ------
+    // Replacing the session file (new inode) must show a visible rebuild
+    // notice — the rebuild itself must not clear the diagnostic (check #3).
+    const replacedFile = join(dir, "replacement.jsonl");
+    writeFileSync(replacedFile, msg("r1", null, "user", "replacement content"));
+    renameSync(replacedFile, join(dir, "session2.jsonl"));
+    browser._onSessionEvent();
+    assert.ok(
+      await waitFor(() => (browser.indexNotice ?? "").includes("replaced or moved")),
+      "reset reason stays visible (not cleared by the rebuild)",
+    );
+    const rendered6 = browser.render(120).join("\n");
+    assert.ok(rendered6.includes("replaced or moved"), "rebuild notice rendered");
 
     // --- session scoping (R3): a run from another session is not listed -----
     writeFileSync(join(sourceDir, "run-b.json"), JSON.stringify(record({ id: "run-b", parentSessionId: "sess-B", prompt: "other session run", sessionFile: join(dir, "other.jsonl") })));

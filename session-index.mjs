@@ -228,6 +228,9 @@ export function createSessionIndex(path, options = {}) {
     get leafId() {
       return state.leafId;
     },
+    get activePathIds() {
+      return state.activePathIds;
+    },
     get generation() {
       return state.generation;
     },
@@ -328,9 +331,10 @@ export function createSessionIndex(path, options = {}) {
      * layer). O(path length) to materialize, amortized O(new entries) to
      * update per append.
      */
-    projectActiveBranch() {
+    projectActiveBranch(fromIndex = 0) {
       const entries = [];
-      for (const pid of state.activePathIds) {
+      for (let i = fromIndex; i < state.activePathIds.length; i++) {
+        const pid = state.activePathIds[i];
         entries.push({ entry: state.entriesById.get(pid), meta: state.entryMeta.get(pid) });
       }
       return entries;

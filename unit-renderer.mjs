@@ -163,7 +163,7 @@ export class UnitRenderer {
         return container;
       }
       case "assistant": {
-        const component = new AssistantMessageComponent(unit.entry.message, false, this.markdownTheme);
+        const component = new AssistantMessageComponent(unit.entry.message, !expanded, this.markdownTheme);
         container.addChild(new Spacer(1));
         container.addChild(component);
         this.lastComponents.push(component);
@@ -171,7 +171,7 @@ export class UnitRenderer {
       }
       case "toolRound": {
         const assistant = unit.assistant.message;
-        const assistantComponent = new AssistantMessageComponent(assistant, false, this.markdownTheme);
+        const assistantComponent = new AssistantMessageComponent(assistant, !expanded, this.markdownTheme);
         container.addChild(new Spacer(1));
         container.addChild(assistantComponent);
         this.lastComponents.push(assistantComponent);

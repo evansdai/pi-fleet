@@ -78,6 +78,28 @@ try {
   assert.ok(v3.bytesRead < 100_000 * 2 + INDEX_CHUNK, `bytes read stays bounded by segments, not line size (${v3.bytesRead})`);
   v3.dispose();
 
+  // --- UTF-8 boundary safety: multibyte char split across segments ----------
+  // The snowman is 3 bytes; with segmentBytes 4096 it straddles the 4096
+  // boundary — a fresh decoder per segment would lose/replace it.
+  const mbFile = join(dir, "multibyte.log");
+  writeFileSync(mbFile, "A".repeat(4_094) + "\u2603".repeat(2) + "B".repeat(10) + "\n" + "snowman tail");
+  const v4mb = new ArtifactViewer(mbFile, { segmentBytes: 4_096 });
+  await v4mb.open();
+  let mbRows = [];
+  let guard4 = 0;
+  let mbAtEnd = false;
+  while (guard4++ < 100) {
+    const page = await v4mb.rowsFrom(200, 80);
+    mbRows = mbRows.concat(page.rows);
+    mbAtEnd = page.atEnd;
+    if (page.atEnd) break;
+  }
+  const mbText = mbRows.join("\n");
+  assert.ok((mbText.match(/\u2603/g) ?? []).length >= 2, "multibyte chars survive segment boundaries");
+  assert.ok(mbText.includes("snowman tail"), "content after the split point reachable");
+  assert.ok(mbAtEnd, "multibyte file fully paged");
+  v4mb.dispose();
+
   // --- giant artifact: first page bounded by the viewport -------------------
   const giant = join(dir, "giant.log");
   const chunk = "G".repeat(64 * 1024);

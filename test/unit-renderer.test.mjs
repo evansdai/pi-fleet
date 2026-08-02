@@ -47,6 +47,22 @@ assert.ok(joined.length > 4_500, `long content not truncated by Fleet (rendered 
 const fCount = (joined.match(/F/g) ?? []).length;
 assert.ok(fCount >= 4_500, `content present (rendered ${fCount} of 5,000 F chars)`);
 
+// --- thinking collapsed by default, reachable via local expansion ---------
+const thinkingUnit = buildDisplayUnits([
+  entry("tk1", null, "assistant", "visible text", {
+    content: [
+      { type: "text", text: "visible text" },
+      { type: "thinking", thinking: "SECRET THINKING PAYLOAD" },
+    ],
+  }),
+]);
+assert.equal(thinkingUnit[0].expanded, false, "assistant unit with thinking defaults to collapsed");
+const rThink = new UnitRenderer({ tui, theme, cwd: "/tmp" });
+const collapsedLines = rThink.renderUnit(thinkingUnit[0], 100, { expanded: false, themeRevision: 0 }).join("\n");
+const expandedLines = rThink.renderUnit(thinkingUnit[0], 100, { expanded: true, themeRevision: 0 }).join("\n");
+assert.ok(!collapsedLines.includes("SECRET THINKING PAYLOAD"), "thinking hidden when collapsed");
+assert.ok(expandedLines.includes("SECRET THINKING PAYLOAD"), "thinking reachable when expanded");
+
 // --- cache key: (unit revision, width, theme revision, expansion) ----------
 const unitA = entry("a1", null, "user", "hello a");
 const unitB = entry("b1", null, "user", "hello b");

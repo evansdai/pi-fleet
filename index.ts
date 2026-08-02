@@ -48,33 +48,43 @@ function fleetRunsRoot(): string {
   return process.env.PI_FLEET_RUNS_DIR || join(homedir(), ".pi", "fleet", "runs");
 }
 
+/** Open the in-process FleetBrowser scoped to the invoking session. */
+async function openFleet(ctx: FleetCtx): Promise<void> {
+  if (ctx.mode !== "tui") {
+    ctx.ui?.notify?.("/fleet is available in interactive mode", "warning");
+    return;
+  }
+  const sessionId = ctx.sessionManager?.getSessionId?.();
+  if (!sessionId) {
+    ctx.ui?.notify?.("Cannot scope /fleet: no session id available.", "error");
+    return;
+  }
+  const cwd = ctx.sessionManager?.getCwd?.() ?? process.cwd();
+  await ctx.ui?.custom?.((tui, theme, _keybindings, done) => {
+    const browser = new FleetBrowser({
+      tui,
+      theme,
+      done,
+      sessionId,
+      runsDir: fleetRunsRoot(),
+      cwd,
+    });
+    return browser;
+  });
+}
+
 export default async function (pi: ExtensionAPI): Promise<void> {
   // Non-optional: fail loudly on a host whose Pi lacks registerCommand instead
   // of silently registering nothing.
   pi.registerCommand("fleet", {
     description: "Browse this session's subagent runs (in-process inspector).",
-    handler: async (_args: string, ctx: FleetCtx) => {
-      if (ctx.mode !== "tui") {
-        ctx.ui?.notify?.("/fleet is available in interactive mode", "warning");
-        return;
-      }
-      const sessionId = ctx.sessionManager?.getSessionId?.();
-      if (!sessionId) {
-        ctx.ui?.notify?.("Cannot scope /fleet: no session id available.", "error");
-        return;
-      }
-      const cwd = ctx.sessionManager?.getCwd?.() ?? process.cwd();
-      await ctx.ui?.custom?.((tui, theme, _keybindings, done) => {
-        const browser = new FleetBrowser({
-          tui,
-          theme,
-          done,
-          sessionId,
-          runsDir: fleetRunsRoot(),
-          cwd,
-        });
-        return browser;
-      });
-    },
+    handler: async (_args: string, ctx: FleetCtx) => openFleet(ctx),
+  });
+  // Ctrl+S opens /fleet too (the trellis ext used to own this shortcut for the
+  // external-pane launcher; with the in-process inspector the /fleet owner
+  // registers it — trellis-pi-ext dropped its copy).
+  pi.registerShortcut?.("ctrl+s", {
+    description: "Open /fleet (in-process session log inspector)",
+    handler: async (ctx: FleetCtx) => openFleet(ctx),
   });
 }
