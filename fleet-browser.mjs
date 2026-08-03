@@ -20,7 +20,7 @@
 import { matchesKey } from "@earendil-works/pi-tui";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { spawn } from "node:child_process";
-import { existsSync, watch } from "node:fs";
+import { existsSync, readdirSync, watch } from "node:fs";
 import { dirname, join } from "node:path";
 import { createSessionIndex } from "./session-index.mjs";
 import { buildDisplayUnits, fullOutputPathOf } from "./display-units.mjs";
@@ -93,6 +93,7 @@ export class FleetBrowser {
     this.rosterTimer = null;
     this.lastRosterRefresh = 0;
     this._watchers = [];
+    this._watchedRosterDirs = new Set();
     this._sessionWatcher = null;
     this._sessionWatcherTarget = null; // "file" | "dir"
     this._watchedSessionPath = null;
@@ -132,13 +133,13 @@ export class FleetBrowser {
   // ─────────────────────────────────────────────────────────────────────────
 
   async init() {
-    this.scanRoster();
+    const all = this.scanRoster();
+    this._armRosterWatchers(all);
     if (this.roster.length === 0) {
       this.detailPhase = "error";
       this.detailError = "No subagent runs found for this session yet.";
     } else {
       this.selectedId = this.roster[0].id;
-      this._armRosterWatchers();
     }
     this._requestRender();
     if (this.selectedId) this.selectRecord(this.selectedId);
@@ -162,6 +163,7 @@ export class FleetBrowser {
       }
     }
     this._watchers = [];
+    this._watchedRosterDirs.clear();
     this._closeSessionWatcher();
     this.index?.dispose();
     this.index = null;
@@ -321,22 +323,27 @@ export class FleetBrowser {
     if (this.selectedId && !currentSelected) {
       this.selectedId = null;
     }
+    return all;
   }
 
-  _armRosterWatchers() {
+  _armRosterWatchers(entries) {
     const onEvent = () => this._scheduleRosterRefresh();
+    let sourceDirs = [];
     try {
-      const root = watch(this.runsDir, onEvent);
-      this._watchers.push(root);
+      sourceDirs = readdirSync(this.runsDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+        .map((entry) => join(this.runsDir, entry.name));
     } catch {
-      /* runs dir vanished — roster scan will surface it */
+      /* runs dir may not exist yet */
     }
-    const sourceDirs = new Set(this.roster.map((r) => join(this.runsDir, r.source)));
-    for (const dir of sourceDirs) {
+    const dirs = new Set([dirname(this.runsDir), this.runsDir, ...sourceDirs, ...entries.map((r) => join(this.runsDir, r.source))]);
+    for (const dir of dirs) {
+      if (this._watchedRosterDirs.has(dir)) continue;
       try {
         this._watchers.push(watch(dir, onEvent));
+        this._watchedRosterDirs.add(dir);
       } catch {
-        /* skip unreadable dir */
+        /* missing or unreadable directory — a parent watcher may reveal it later */
       }
     }
   }
@@ -350,7 +357,9 @@ export class FleetBrowser {
       }
       this.rosterRefreshing = true;
       this.lastRosterRefresh = Date.now();
-      this.scanRoster();
+      const all = this.scanRoster();
+      this._armRosterWatchers(all);
+      if (!this.selectedId && this.roster.length > 0) this.selectRecord(this.roster[0].id);
       this.rosterRefreshing = false;
       if (this.rosterDirty) {
         this.rosterDirty = false;

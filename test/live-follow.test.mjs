@@ -53,6 +53,27 @@ const waitFor = async (predicate, ms = 3000) => {
 };
 
 try {
+  // --- empty launch -> first matching run appears without reopening Fleet ---
+  const emptyRunsDir = join(dir, "empty-runs");
+  const emptySourceDir = join(emptyRunsDir, "trellis");
+  const emptyBrowser = new FleetBrowser({
+    tui: fakeTui(),
+    theme: fakeTheme(),
+    done: () => {},
+    sessionId: "sess-A",
+    runsDir: emptyRunsDir,
+    cwd: dir,
+  });
+  try {
+    assert.equal(emptyBrowser.roster.length, 0);
+    mkdirSync(emptySourceDir, { recursive: true });
+    writeFileSync(join(emptySourceDir, "run-first.json"), JSON.stringify(record({ id: "run-first", source: "trellis", sessionFile: null })));
+    assert.ok(await waitFor(() => emptyBrowser.selectedId === "run-first"), "Fleet opened before dispatch discovers the first matching run");
+    assert.equal(emptyBrowser.detailPhase, "starting");
+  } finally {
+    emptyBrowser.dispose();
+  }
+
   writeFileSync(join(sourceDir, "run-1.json"), JSON.stringify(record()));
   writeFileSync(sessionFile, msg("e1", null, "user", "first message") + msg("e2", "e1", "assistant", "first reply"));
 
