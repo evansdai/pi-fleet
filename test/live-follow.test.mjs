@@ -74,6 +74,27 @@ try {
     emptyBrowser.dispose();
   }
 
+  // --- fresh install: neither runsDir nor its parent exists when /fleet opens ---
+  const freshRunsDir = join(dir, "fresh", "deep", "runs");
+  const freshBrowser = new FleetBrowser({
+    tui: fakeTui(),
+    theme: fakeTheme(),
+    done: () => {},
+    sessionId: "sess-A",
+    runsDir: freshRunsDir,
+    cwd: dir,
+  });
+  try {
+    assert.equal(freshBrowser.roster.length, 0, "no runs on a true fresh install");
+    // The producer creates the whole tree only after /fleet is already open.
+    mkdirSync(join(freshRunsDir, "trellis"), { recursive: true });
+    writeFileSync(join(freshRunsDir, "trellis", "run-fresh.json"), JSON.stringify(record({ id: "run-fresh", source: "trellis", sessionFile: null })));
+    assert.ok(await waitFor(() => freshBrowser.selectedId === "run-fresh"), "fresh install (runsDir + parent absent) discovers the first matching run without reopening");
+    assert.equal(freshBrowser.detailPhase, "starting");
+  } finally {
+    freshBrowser.dispose();
+  }
+
   writeFileSync(join(sourceDir, "run-1.json"), JSON.stringify(record()));
   writeFileSync(sessionFile, msg("e1", null, "user", "first message") + msg("e2", "e1", "assistant", "first reply"));
 

@@ -336,7 +336,18 @@ export class FleetBrowser {
     } catch {
       /* runs dir may not exist yet */
     }
-    const dirs = new Set([dirname(this.runsDir), this.runsDir, ...sourceDirs, ...entries.map((r) => join(this.runsDir, r.source))]);
+    const dirs = new Set([this.runsDir, ...sourceDirs, ...entries.map((r) => join(this.runsDir, r.source))]);
+    // True fresh install: neither runsDir nor its parent exists yet. Watch the
+    // nearest existing ancestor instead — every refresh re-arms and walks the
+    // watch point down as the producer creates the tree, so a run spawned
+    // after /fleet opens is still discovered without reopening.
+    let ancestor = this.runsDir;
+    while (!existsSync(ancestor)) {
+      const parent = dirname(ancestor);
+      if (parent === ancestor) break; // filesystem root — nothing further to watch
+      ancestor = parent;
+    }
+    dirs.add(ancestor);
     for (const dir of dirs) {
       if (this._watchedRosterDirs.has(dir)) continue;
       try {
